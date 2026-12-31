@@ -1,0 +1,6 @@
+{
+  "name": "Digital Emerge Salary",
+  "description": "Automatic employee salary, attendance, late deductions, advances, and payroll management system for business owners.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

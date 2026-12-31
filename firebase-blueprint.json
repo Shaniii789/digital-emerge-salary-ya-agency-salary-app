@@ -1,0 +1,536 @@
+{
+  "entities": {
+    "OwnerConfig": {
+      "title": "OwnerConfig",
+      "description": "Singleton configuration holding designated owner credentials, email, contact phone and registration state",
+      "type": "object",
+      "properties": {
+        "ownerUid": {
+          "type": "string",
+          "description": "Firebase Auth UID of the verified business owner"
+        },
+        "ownerEmail": {
+          "type": "string",
+          "format": "email",
+          "description": "Firebase Auth email of the business owner"
+        },
+        "ownerPhone": {
+          "type": "string",
+          "description": "Contact mobile number of the owner (contact purpose only, not SMS-verified)"
+        },
+        "isRegistered": {
+          "type": "boolean",
+          "description": "Whether the single allowed owner account has been initialized"
+        },
+        "registeredAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "ISO timestamp of initial registration"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "ISO timestamp of last credential update"
+        }
+      },
+      "required": ["ownerUid", "ownerEmail", "isRegistered"]
+    },
+    "UserAccount": {
+      "title": "UserAccount",
+      "description": "Authentication and RBAC profile for owner, department admins, and owner-created employees",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "description": "Unique user identifier" },
+        "username": { "type": "string", "description": "Unique login username" },
+        "role": { "type": "string", "enum": ["owner", "admin", "mini_admin", "dept_admin", "employee"], "description": "System role (legacy dept_admin is treated fail-closed as mini_admin with zero salary access)" },
+        "email": { "type": "string", "format": "email", "description": "Associated Firebase auth email" },
+        "linkedEmployeeId": { "type": "string", "description": "Linked employee ID for employee users" },
+        "assignedDepartmentId": { "type": "string", "description": "Legacy single assigned department ID for admin / mini_admin / dept_admin users" },
+        "assignedDepartmentIds": { "type": "array", "items": { "type": "string" }, "description": "Owner-assigned primary department IDs (dept-shujabad-yt, dept-youtube, dept-ecommerce)" },
+        "canViewSalary": { "type": "boolean", "description": "Owner-granted read-only permission to view own salary data (employees only; always false for mini_admin)" },
+        "canViewPersonalSalary": { "type": "boolean", "description": "Deprecated legacy flag; ignored for mini_admin / dept_admin so salary is strictly isolated" },
+        "canAddStaff": { "type": "boolean", "description": "Owner-controlled permission allowing a mini_admin to add new zero-salary staff profiles" },
+        "canDeactivateStaff": { "type": "boolean", "description": "Owner-controlled permission allowing an admin to deactivate (never permanently delete) employees in assigned departments" },
+        "phone": { "type": "string", "description": "Contact phone number" },
+        "isActive": { "type": "boolean", "description": "Account activation status" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "lastLoginAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "username", "role", "isActive"]
+    },
+    "Employee": {
+      "title": "Employee",
+      "description": "Official employee contract, salary and shift schedule (Protected: Owner write only)",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "description": "Unique employee ID, e.g. DES-EC-101" },
+        "name": { "type": "string", "description": "Full name of the employee" },
+        "departmentId": { "type": "string", "description": "ID of assigned department" },
+        "monthlySalary": { "type": "number", "description": "Monthly base salary in PKR" },
+        "joiningDate": { "type": "string", "description": "Joining date YYYY-MM-DD" },
+        "shiftStartTime": { "type": "string", "description": "Shift start time HH:mm" },
+        "shiftEndTime": { "type": "string", "description": "Shift end time HH:mm" },
+        "dailyWorkingHours": { "type": "number", "description": "Daily scheduled hours (default 8)" },
+        "workingDaysPerWeek": { "type": "number", "description": "Working days per week (default 5)" },
+        "status": { "type": "string", "enum": ["active", "inactive", "on_leave"] },
+        "loginAccountStatus": { "type": "string", "enum": ["no_account", "active", "suspended"] },
+        "linkedUsername": { "type": "string" },
+        "linkedUid": { "type": "string" },
+        "canViewSalary": { "type": "boolean", "description": "Whether worker can view own salary read-only" },
+        "photoUrl": { "type": "string", "description": "Profile photo HTTPS URL or compact compressed data URL" },
+        "deactivatedAt": { "type": "string", "format": "date-time", "description": "ISO timestamp when employee was deactivated" },
+        "deactivatedBy": { "type": "string", "description": "Display name or username of actor who deactivated the employee" },
+        "deactivatedByUid": { "type": "string", "description": "Firebase Auth UID of actor who deactivated the employee" },
+        "deactivatedByRole": { "type": "string", "description": "Role of actor who deactivated the employee" }
+      },
+      "required": ["id", "name", "departmentId", "monthlySalary", "joiningDate", "status"]
+    },
+    "EmployeeProfileProjection": {
+      "title": "EmployeeProfileProjection",
+      "description": "Non-salary directory projection of employee profile for restricted Dept Admins and Workers",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "name": { "type": "string" },
+        "departmentId": { "type": "string" },
+        "joiningDate": { "type": "string" },
+        "shiftStartTime": { "type": "string" },
+        "shiftEndTime": { "type": "string" },
+        "dailyWorkingHours": { "type": "number" },
+        "workingDaysPerWeek": { "type": "number" },
+        "status": { "type": "string" },
+        "linkedUsername": { "type": "string" },
+        "linkedUid": { "type": "string" },
+        "loginAccountStatus": { "type": "string" },
+        "canViewSalary": { "type": "boolean" },
+        "photoUrl": { "type": "string" },
+        "deactivatedAt": { "type": "string", "format": "date-time" },
+        "deactivatedBy": { "type": "string" },
+        "deactivatedByUid": { "type": "string" },
+        "deactivatedByRole": { "type": "string" }
+      },
+      "required": ["id", "name", "departmentId", "status"]
+    },
+    "AttendanceRecord": {
+      "title": "AttendanceRecord",
+      "description": "Daily employee attendance, check-in, check-out, late minutes and deductions (Shujabad allows present/late/absent only with 08:00-17:00 shift)",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "employeeId": { "type": "string" },
+        "departmentId": { "type": "string" },
+        "date": { "type": "string", "description": "Date YYYY-MM-DD" },
+        "status": { "type": "string" },
+        "checkInTime": { "type": "string" },
+        "checkOutTime": { "type": "string" },
+        "manualLateMinutes": { "type": "number" },
+        "actualLateMinutes": { "type": "number" },
+        "lateMinutes": { "type": "number" },
+        "chargeableLateMinutes": { "type": "number" },
+        "lateDeduction": { "type": "number" },
+        "totalDeduction": { "type": "number" },
+        "deductionReason": { "type": "string" },
+        "notes": { "type": "string" },
+        "isCorrected": { "type": "boolean" },
+        "correctionReason": { "type": "string" },
+        "submittedByUid": { "type": "string" },
+        "lastEditedBy": { "type": "string" },
+        "lastEditedByUid": { "type": "string" },
+        "lastEditedByRole": { "type": "string", "enum": ["owner", "dept_admin", "employee"] },
+        "lastEditedAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" },
+        "updatedBy": { "type": "string" }
+      },
+      "required": ["id", "employeeId", "date", "status"]
+    },
+    "SalaryAdjustment": {
+      "title": "SalaryAdjustment",
+      "description": "Monthly advance, bonus, deduction or overtime transaction in PKR (Owner write only)",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "employeeId": { "type": "string" },
+        "departmentId": { "type": "string" },
+        "month": { "type": "string", "description": "YYYY-MM" },
+        "type": { "type": "string", "enum": ["advance", "bonus", "allowance", "manual_deduction", "overtime_manual"] },
+        "amount": { "type": "number" },
+        "description": { "type": "string" },
+        "date": { "type": "string" }
+      },
+      "required": ["id", "employeeId", "month", "type", "amount"]
+    },
+    "SalaryPayment": {
+      "title": "SalaryPayment",
+      "description": "Owner-recorded salary disbursement and paid/unpaid status record",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "employeeId": { "type": "string" },
+        "employeeName": { "type": "string" },
+        "departmentId": { "type": "string" },
+        "departmentName": { "type": "string" },
+        "month": { "type": "string" },
+        "netPayableSalary": { "type": "number" },
+        "amountPaid": { "type": "number" },
+        "status": { "type": "string", "enum": ["paid", "unpaid", "partial"] },
+        "paymentDate": { "type": "string" },
+        "paymentMethod": { "type": "string" },
+        "transactionRef": { "type": "string" },
+        "notes": { "type": "string" },
+        "recordedByUid": { "type": "string" },
+        "recordedByName": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "employeeId", "departmentId", "month", "amountPaid", "status"]
+    },
+    "SalaryChangeRequest": {
+      "title": "SalaryChangeRequest",
+      "description": "Salary modification request submitted by Department Admin for Owner review",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "employeeId": { "type": "string" },
+        "workerName": { "type": "string" },
+        "departmentId": { "type": "string" },
+        "departmentName": { "type": "string" },
+        "currentSalary": { "type": "number" },
+        "proposedSalary": { "type": "number" },
+        "reason": { "type": "string" },
+        "requestDate": { "type": "string" },
+        "requestedByUid": { "type": "string" },
+        "requestedByName": { "type": "string" },
+        "status": { "type": "string", "enum": ["pending", "approved", "rejected"] },
+        "approvedSalary": { "type": "number" },
+        "reviewedByUid": { "type": "string" },
+        "reviewedAt": { "type": "string" }
+      },
+      "required": ["id", "employeeId", "workerName", "departmentId", "proposedSalary", "reason", "requestDate", "requestedByUid", "status"]
+    },
+    "SalaryRequestPrivateNote": {
+      "title": "SalaryRequestPrivateNote",
+      "description": "Owner-only confidential note attached to a salary change request",
+      "type": "object",
+      "properties": {
+        "requestId": { "type": "string" },
+        "note": { "type": "string" },
+        "updatedByUid": { "type": "string" },
+        "updatedAt": { "type": "string" }
+      },
+      "required": ["requestId", "note", "updatedByUid"]
+    },
+    "SalaryAuditLogEntry": {
+      "title": "SalaryAuditLogEntry",
+      "description": "Immutable salary operation audit trail recording user, old value, new value, and timestamp",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "timestamp": { "type": "string", "format": "date-time" },
+        "userUid": { "type": "string" },
+        "performedBy": { "type": "string" },
+        "userRole": { "type": "string" },
+        "action": { "type": "string" },
+        "employeeId": { "type": "string" },
+        "employeeName": { "type": "string" },
+        "oldValue": { "type": "string" },
+        "newValue": { "type": "string" },
+        "details": { "type": "string" }
+      },
+      "required": ["id", "timestamp", "userUid", "performedBy", "action", "oldValue", "newValue"]
+    },
+    "Department": {
+      "title": "Department",
+      "description": "Business department in the organization",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "name": { "type": "string" },
+        "code": { "type": "string" },
+        "location": { "type": "string", "description": "Office city location (e.g. Shujabad or Multan)" },
+        "color": { "type": "string" },
+        "isActive": { "type": "boolean" }
+      },
+      "required": ["id", "name", "code", "isActive"]
+    },
+    "SalaryCalculationRules": {
+      "title": "SalaryCalculationRules",
+      "description": "Owner-configured global bonus and deduction rates for automated live salary calculation",
+      "type": "object",
+      "properties": {
+        "extraMinuteBonusRate": { "type": "number" },
+        "shortageMinuteDeductionRate": { "type": "number" },
+        "lateDeductionMode": { "type": "string", "enum": ["fixed_per_late", "per_minute", "prorated_basic"] },
+        "lateDeductionRate": { "type": "number" },
+        "lateGracePeriodMinutes": { "type": "number" },
+        "absenceDeductionMode": { "type": "string", "enum": ["fixed_amount", "prorated_basic"] },
+        "absenceDeductionAmount": { "type": "number" },
+        "defaultMonthlyTargetMinutes": { "type": "number" },
+        "shujabadBreakDurationMinutes": { "type": "number" },
+        "ratesConfiguredByOwner": { "type": "boolean" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["extraMinuteBonusRate", "shortageMinuteDeductionRate", "lateDeductionMode", "absenceDeductionMode"]
+    },
+    "StaffTargetConfig": {
+      "title": "StaffTargetConfig",
+      "description": "Owner-configured monthly target minutes per Worker or Department Admin",
+      "type": "object",
+      "properties": {
+        "employeeId": { "type": "string" },
+        "departmentId": { "type": "string" },
+        "targetMinutes": { "type": "number" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["employeeId", "departmentId", "targetMinutes"]
+    },
+    "MonthlyMinutesRecord": {
+      "title": "MonthlyMinutesRecord",
+      "description": "Single editable monthly completed-minutes value per staff member per month",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "employeeId": { "type": "string" },
+        "departmentId": { "type": "string" },
+        "month": { "type": "string" },
+        "completedMinutes": { "type": "number" },
+        "notes": { "type": "string" },
+        "updatedAt": { "type": "string", "format": "date-time" },
+        "updatedBy": { "type": "string" }
+      },
+      "required": ["id", "employeeId", "month", "completedMinutes"]
+    },
+    "MonthlyLeaveRecord": {
+      "title": "MonthlyLeaveRecord",
+      "description": "Monthly extra leave days per employee per month (Saturday and Sunday excluded)",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 128 },
+        "employeeId": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 128 },
+        "departmentId": { "type": "string", "maxLength": 128 },
+        "month": { "type": "string", "pattern": "^\\d{4}-\\d{2}$", "maxLength": 7 },
+        "leaveDays": { "type": "number" },
+        "leaveDates": { "type": "array", "items": { "type": "string" } },
+        "notes": { "type": "string", "maxLength": 500 },
+        "linkedUid": { "type": "string", "maxLength": 128 },
+        "updatedAt": { "type": "string", "format": "date-time" },
+        "updatedBy": { "type": "string", "maxLength": 120 }
+      },
+      "required": ["id", "employeeId", "month", "leaveDays"]
+    },
+    "PayrollMonthSnapshotDoc": {
+      "title": "PayrollMonthSnapshotDoc",
+      "description": "Owner company-wide finalized monthly payroll summary snapshot",
+      "type": "object",
+      "properties": {
+        "month": { "type": "string" },
+        "status": { "type": "string", "enum": ["finalized", "corrected"] },
+        "finalizedAt": { "type": "string", "format": "date-time" },
+        "finalizedBy": { "type": "string" },
+        "finalizedByUid": { "type": "string" },
+        "totalEmployees": { "type": "number" },
+        "totalBasicSalary": { "type": "number" },
+        "totalBonuses": { "type": "number" },
+        "totalDeductions": { "type": "number" },
+        "totalEstimatedPayroll": { "type": "number" }
+      },
+      "required": ["month", "status", "finalizedAt", "finalizedByUid"]
+    },
+    "EmployeeMonthlySnapshotDoc": {
+      "title": "EmployeeMonthlySnapshotDoc",
+      "description": "Immutable per-staff finalized monthly salary snapshot readable by Owner or self",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "month": { "type": "string" },
+        "employeeId": { "type": "string" },
+        "departmentId": { "type": "string" },
+        "finalizedAt": { "type": "string", "format": "date-time" },
+        "finalizedBy": { "type": "string" },
+        "finalizedByUid": { "type": "string" }
+      },
+      "required": ["id", "month", "employeeId", "finalizedAt", "finalizedByUid"]
+    },
+    "AttendanceArchive": {
+      "title": "AttendanceArchive",
+      "description": "Immutable monthly attendance archive snapshot saved by Owner before resetting a month's attendance",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 128 },
+        "month": { "type": "string", "pattern": "^\\d{4}-\\d{2}$", "maxLength": 7 },
+        "archivedAt": { "type": "string", "format": "date-time", "maxLength": 64 },
+        "periodLabel": { "type": "string", "maxLength": 120 },
+        "archivedBy": { "type": "string", "maxLength": 120 },
+        "archivedByUid": { "type": "string", "maxLength": 128 },
+        "reason": { "type": "string", "maxLength": 500 },
+        "recordCount": { "type": "number" },
+        "totalStaffAffected": { "type": "number" },
+        "specialWorkingDatesCleared": {
+          "type": "array",
+          "items": { "type": "string" }
+        },
+        "summaryTotals": { "type": "object" },
+        "employeeSummaries": {
+          "type": "array",
+          "items": { "type": "object" }
+        },
+        "records": {
+          "type": "array",
+          "items": { "type": "object" }
+        }
+      },
+      "required": ["id", "month", "archivedAt", "archivedBy", "archivedByUid", "recordCount", "totalStaffAffected", "summaryTotals", "employeeSummaries", "records"]
+    },
+    "PayrollArchive": {
+      "title": "PayrollArchive",
+      "description": "Owner-only immutable payroll summary and testing period backup saved prior to starting a fresh payroll cycle",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "pattern": "^[a-zA-Z0-9_\\-]+$", "maxLength": 128 },
+        "periodLabel": { "type": "string", "maxLength": 120 },
+        "months": { "type": "array", "items": { "type": "string" } },
+        "newCycleStartMonth": { "type": "string", "pattern": "^\\d{4}-\\d{2}$", "maxLength": 7 },
+        "archivedAt": { "type": "string", "format": "date-time", "maxLength": 64 },
+        "archivedBy": { "type": "string", "maxLength": 120 },
+        "archivedByUid": { "type": "string", "maxLength": 128 },
+        "reason": { "type": "string", "maxLength": 500 },
+        "employeeSummaries": { "type": "array", "items": { "type": "object" } },
+        "monthTotals": { "type": "array", "items": { "type": "object" } },
+        "clearedCounts": { "type": "object" },
+        "preservedPaymentsCount": { "type": "number" },
+        "preservedPaymentsTotal": { "type": "number" }
+      },
+      "required": ["id", "periodLabel", "months", "newCycleStartMonth", "archivedAt", "archivedBy", "archivedByUid", "reason", "employeeSummaries", "monthTotals", "clearedCounts"]
+    },
+    "CalculatedPayrollRecord": {
+      "title": "CalculatedPayrollRecord",
+      "description": "Centralized single-source-of-truth monthly payroll calculation per employee and month",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "description": "Composite key ${month}_${employeeId}" },
+        "month": { "type": "string", "description": "YYYY-MM" },
+        "employeeId": { "type": "string" },
+        "employeeName": { "type": "string" },
+        "employeeCode": { "type": "string" },
+        "staffType": { "type": "string" },
+        "departmentId": { "type": "string" },
+        "departmentName": { "type": "string" },
+        "linkedUid": { "type": "string" },
+        "basicSalary": { "type": "number" },
+        "monthlyLeaveDays": { "type": "number" },
+        "leaveDeduction": { "type": "number" },
+        "minutesDeduction": { "type": "number" },
+        "finalRemainingSalary": { "type": "number" },
+        "earnedBasicSalary": { "type": "number" },
+        "shortageSalaryReduction": { "type": "number" },
+        "targetMinutes": { "type": "number" },
+        "completedMinutes": { "type": "number" },
+        "extraMinutes": { "type": "number" },
+        "shortageMinutes": { "type": "number" },
+        "totalActualLateMinutes": { "type": "number" },
+        "lateDeductions": { "type": "number" },
+        "absenceDeductions": { "type": "number" },
+        "totalAttendanceDeductions": { "type": "number" },
+        "otherApprovedDeductions": { "type": "number" },
+        "totalDeductions": { "type": "number" },
+        "extraMinuteBonus": { "type": "number" },
+        "performanceBonus": { "type": "number" },
+        "otherApprovedBonuses": { "type": "number" },
+        "totalBonuses": { "type": "number" },
+        "estimatedPayableSalary": { "type": "number" },
+        "netPayableSalary": { "type": "number" },
+        "paidAmount": { "type": "number" },
+        "remainingPayableBalance": { "type": "number" },
+        "paymentStatus": { "type": "string", "enum": ["paid", "unpaid", "partial"] },
+        "isFinalized": { "type": "boolean" },
+        "calculatedAt": { "type": "string", "format": "date-time" },
+        "updatedBy": { "type": "string" }
+      },
+      "required": ["id", "month", "employeeId", "departmentId", "basicSalary", "earnedBasicSalary", "targetMinutes", "completedMinutes", "netPayableSalary"]
+    }
+  },
+  "firestore": {
+    "/system/owner_config": {
+      "schema": "OwnerConfig",
+      "description": "Singleton storing designated business owner credentials and status"
+    },
+    "/users/{userId}": {
+      "schema": "UserAccount",
+      "description": "User login accounts and RBAC permissions"
+    },
+    "/employees/{employeeId}": {
+      "schema": "Employee",
+      "description": "Employee & Admin salary contracts (Protected: Owner write only, self read-only)"
+    },
+    "/employeeProfiles/{employeeId}": {
+      "schema": "EmployeeProfileProjection",
+      "description": "Non-salary employee directory projection"
+    },
+    "/attendance/{recordId}": {
+      "schema": "AttendanceRecord",
+      "description": "Date-wise attendance logs (Owner full create/edit/delete across all departments; Dept Admin create/edit within assigned department; Workers read-only)"
+    },
+    "/adjustments/{adjustmentId}": {
+      "schema": "SalaryAdjustment",
+      "description": "Salary adjustments, performance bonuses, other bonuses, advances, and deductions"
+    },
+    "/salaryPayments/{paymentId}": {
+      "schema": "SalaryPayment",
+      "description": "Owner-recorded salary payments and paid/unpaid status"
+    },
+    "/salaryChangeRequests/{requestId}": {
+      "schema": "SalaryChangeRequest",
+      "description": "Department Admin salary change requests awaiting Owner approval"
+    },
+    "/salaryRequestNotes/{requestId}": {
+      "schema": "SalaryRequestPrivateNote",
+      "description": "Owner-only private review notes for salary requests"
+    },
+    "/salaryAuditLogs/{logId}": {
+      "schema": "SalaryAuditLogEntry",
+      "description": "Immutable salary operation audit log"
+    },
+    "/departments/{departmentId}": {
+      "schema": "Department",
+      "description": "Business departments"
+    },
+    "/settings/{docId}": {
+      "schema": "SalaryCalculationRules",
+      "description": "Owner-only salary calculation rules, office settings, and special working dates"
+    },
+    "/staffTargets/{employeeId}": {
+      "schema": "StaffTargetConfig",
+      "description": "Owner-configured monthly target minutes per staff member"
+    },
+    "/monthlyMinutes/{recordId}": {
+      "schema": "MonthlyMinutesRecord",
+      "description": "Single editable monthly completed minutes per staff member and month"
+    },
+    "/monthlyLeaves/{recordId}": {
+      "schema": "MonthlyLeaveRecord",
+      "description": "Monthly extra leave days per employee and month (Saturday and Sunday excluded)"
+    },
+    "/payrollSnapshots/{month}": {
+      "schema": "PayrollMonthSnapshotDoc",
+      "description": "Owner-only finalized monthly company payroll snapshot header"
+    },
+    "/employeePayrollSnapshots/{snapshotId}": {
+      "schema": "EmployeeMonthlySnapshotDoc",
+      "description": "Frozen monthly salary snapshot per Worker or Department Admin"
+    },
+    "/auditLogs/{logId}": {
+      "schema": "SalaryAuditLogEntry",
+      "description": "System and attendance edit audit logs recording actor, timestamp, and old/new values"
+    },
+    "/attendanceArchives/{archiveId}": {
+      "schema": "AttendanceArchive",
+      "description": "Owner-only immutable monthly attendance archives created prior to monthly attendance resets"
+    },
+    "/payrollArchives/{archiveId}": {
+      "schema": "PayrollArchive",
+      "description": "Owner-only immutable previous testing period payroll archive created prior to complete test data reset"
+    },
+    "/calculatedPayrolls/{recordId}": {
+      "schema": "CalculatedPayrollRecord",
+      "description": "Centralized persisted monthly payroll calculations per employee and month (single source of truth)"
+    }
+  }
+}

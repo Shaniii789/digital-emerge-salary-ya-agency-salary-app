@@ -1,0 +1,562 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() > 0 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function hasUserDoc() {
+      return isSignedIn() && exists(/databases/$(database)/documents/users/$(request.auth.uid));
+    }
+
+    function userDoc() {
+      return get(/databases/$(database)/documents/users/$(request.auth.uid)).data;
+    }
+
+    // Verified Business Owner: full access to all salary, employee, role, and settings data
+    function isOwner() {
+      return isSignedIn() && (
+        (exists(/databases/$(database)/documents/system/owner_config) &&
+         (get(/databases/$(database)/documents/system/owner_config).data.ownerUid == request.auth.uid ||
+          (request.auth.token.email != null &&
+           get(/databases/$(database)/documents/system/owner_config).data.get('ownerEmail', '').lower() == request.auth.token.email.lower()))) ||
+        (hasUserDoc() && userDoc().role == 'owner' && userDoc().get('isActive', true) == true)
+      );
+    }
+
+    // Active Admin: can view salary information & manage leaves/minutes,
+    // but CANNOT modify salary rules, Owner settings, users, contracts, or archives.
+    function isAdmin() {
+      return isSignedIn() && !isOwner() && hasUserDoc() &&
+        userDoc().role == 'admin' &&
+        userDoc().get('isActive', true) == true;
+    }
+
+    // Active Mini Admin (fail-closed: legacy 'dept_admin' is treated identically as 'mini_admin'):
+    // ZERO access to any salary amount, calculation, report, payroll, or rule!
+    function isMiniAdmin() {
+      return isSignedIn() && !isOwner() && !isAdmin() && hasUserDoc() &&
+        (userDoc().role == 'mini_admin' || userDoc().role == 'dept_admin') &&
+        userDoc().get('isActive', true) == true;
+    }
+
+    // Strictly Employee-only (never true for Owner, Admin, Mini Admin, or legacy Dept Admin)
+    function isEmployeeOnly() {
+      return isSignedIn() && !isOwner() && !isAdmin() && !isMiniAdmin();
+    }
+
+    function miniAdminDeptId() {
+      return userDoc().get('assignedDepartmentId', '');
+    }
+
+    function userAssignedDeptIds() {
+      return userDoc().get('assignedDepartmentIds', []);
+    }
+
+    // Strict department assignment check supporting both multi-department `assignedDepartmentIds`
+    // and legacy single `assignedDepartmentId` (preserving legacy 'dept-facebook' under 'dept-youtube').
+    // Fail-closed: unassigned Admin or Mini Admin receives NO department access until Owner assigns one!
+    function deptMatchesAssigned(deptId) {
+      return deptId is string && deptId != '' && (
+        (userAssignedDeptIds() is list && userAssignedDeptIds().size() > 0 && (
+          deptId in userAssignedDeptIds() ||
+          (deptId == 'dept-facebook' && 'dept-youtube' in userAssignedDeptIds())
+        )) ||
+        (userAssignedDeptIds().size() == 0 && miniAdminDeptId() != '' && (
+          deptId == miniAdminDeptId() ||
+          (deptId == 'dept-facebook' && miniAdminDeptId() == 'dept-youtube')
+        ))
+      );
+    }
+
+    function adminDeptMatches(deptId) {
+      return isAdmin() && deptMatchesAssigned(deptId);
+    }
+
+    function miniAdminDeptMatches(deptId) {
+      return isMiniAdmin() && deptMatchesAssigned(deptId);
+    }
+
+    function miniAdminCanAddStaff() {
+      return isMiniAdmin() && userDoc().get('canAddStaff', false) == true;
+    }
+
+    function adminCanDeactivateStaff() {
+      return isAdmin() && userDoc().get('canDeactivateStaff', false) == true;
+    }
+
+    // Self identity for document-ID-keyed collections (staffTargets, employees, employeeProfiles, youtubeConfigs)
+    function isStaffDocSelf(employeeId) {
+      return isSignedIn() && employeeId != null && employeeId != '' && (
+        (hasUserDoc() && userDoc().get('linkedEmployeeId', '') == employeeId) ||
+        (exists(/databases/$(database)/documents/employeeProfiles/$(employeeId)) &&
+         get(/databases/$(database)/documents/employeeProfiles/$(employeeId)).data.get('linkedUid', '') == request.auth.uid) ||
+        (exists(/databases/$(database)/documents/employees/$(employeeId)) &&
+         get(/databases/$(database)/documents/employees/$(employeeId)).data.get('linkedUid', '') == request.auth.uid)
+      );
+    }
+
+    // Query-safe self identity for queried collections (avoids resource-dependent get() calls)
+    function isQuerySelf() {
+      return isSignedIn() && resource.data.employeeId != null && (
+        (hasUserDoc() && userDoc().get('linkedEmployeeId', '') == resource.data.employeeId) ||
+        resource.data.get('linkedUid', '') == request.auth.uid
+      );
+    }
+
+    // Strictly false for Mini Admin & legacy Dept Admin — even if they have a linkedEmployeeId!
+    function staffUserCanViewOwnSalary() {
+      return isEmployeeOnly() && (!hasUserDoc() || userDoc().get('canViewSalary', true) == true);
+    }
+
+    function workerBelongsToAssignedDept(employeeId) {
+      return isValidId(employeeId) && (
+        (exists(/databases/$(database)/documents/employeeProfiles/$(employeeId)) &&
+         deptMatchesAssigned(get(/databases/$(database)/documents/employeeProfiles/$(employeeId)).data.get('departmentId', ''))) ||
+        (exists(/databases/$(database)/documents/employees/$(employeeId)) &&
+         deptMatchesAssigned(get(/databases/$(database)/documents/employees/$(employeeId)).data.get('departmentId', '')))
+      );
+    }
+
+    function workerBelongsToDept(employeeId, deptId) {
+      return isValidId(employeeId) && isValidId(deptId) && (
+        (exists(/databases/$(database)/documents/employeeProfiles/$(employeeId)) &&
+         get(/databases/$(database)/documents/employeeProfiles/$(employeeId)).data.get('departmentId', '') == deptId) ||
+        (exists(/databases/$(database)/documents/employees/$(employeeId)) &&
+         get(/databases/$(database)/documents/employees/$(employeeId)).data.get('departmentId', '') == deptId)
+      );
+    }
+
+    function isValidAttendanceArchive(data) {
+      return data.keys().hasAll(['id', 'month', 'archivedAt', 'archivedBy', 'archivedByUid', 'reason', 'recordCount', 'totalStaffAffected', 'summaryTotals', 'employeeSummaries', 'records']) &&
+        data.id is string && isValidId(data.id) &&
+        data.month is string && data.month.matches('^\\d{4}-\\d{2}$') &&
+        data.archivedAt is string && data.archivedAt.size() > 0 && data.archivedAt.size() <= 64 &&
+        data.archivedBy is string && data.archivedBy.size() > 0 && data.archivedBy.size() <= 120 &&
+        data.archivedByUid == request.auth.uid &&
+        data.reason is string && data.reason.size() <= 500 &&
+        (!('periodLabel' in data) || (data.periodLabel is string && data.periodLabel.size() <= 120)) &&
+        data.recordCount is int && data.recordCount >= 0 && data.recordCount <= 5000 &&
+        data.totalStaffAffected is int && data.totalStaffAffected >= 0 && data.totalStaffAffected <= 500 &&
+        data.summaryTotals is map &&
+        data.employeeSummaries is list && data.employeeSummaries.size() <= 500 &&
+        data.records is list && data.records.size() <= 5000;
+    }
+
+    function isValidPayrollArchive(data) {
+      return data.keys().hasAll(['id', 'periodLabel', 'months', 'newCycleStartMonth', 'archivedAt', 'archivedBy', 'archivedByUid', 'reason', 'employeeSummaries', 'monthTotals', 'clearedCounts']) &&
+        data.id is string && isValidId(data.id) &&
+        data.periodLabel is string && data.periodLabel.size() > 0 && data.periodLabel.size() <= 120 &&
+        data.months is list && data.months.size() <= 60 &&
+        data.newCycleStartMonth is string && data.newCycleStartMonth.matches('^\\d{4}-\\d{2}$') &&
+        data.archivedAt is string && data.archivedAt.size() > 0 && data.archivedAt.size() <= 64 &&
+        data.archivedBy is string && data.archivedBy.size() > 0 && data.archivedBy.size() <= 120 &&
+        data.archivedByUid == request.auth.uid &&
+        data.reason is string && data.reason.size() <= 500 &&
+        data.employeeSummaries is list && data.employeeSummaries.size() <= 2000 &&
+        data.monthTotals is list && data.monthTotals.size() <= 60 &&
+        data.clearedCounts is map &&
+        (!('preservedPaymentsCount' in data) || (data.preservedPaymentsCount is int && data.preservedPaymentsCount >= 0)) &&
+        (!('preservedPaymentsTotal' in data) || (data.preservedPaymentsTotal is number && data.preservedPaymentsTotal >= 0));
+    }
+
+    function isValidCalculatedPayroll(data) {
+      return data.keys().hasAll(['id', 'month', 'employeeId', 'departmentId', 'basicSalary', 'earnedBasicSalary', 'targetMinutes', 'completedMinutes', 'netPayableSalary']) &&
+        data.id is string && isValidId(data.id) &&
+        data.month is string && data.month.matches('^\\d{4}-\\d{2}$') &&
+        data.employeeId is string && isValidId(data.employeeId) &&
+        data.departmentId is string &&
+        data.basicSalary is number && data.basicSalary >= 0 &&
+        data.earnedBasicSalary is number && data.earnedBasicSalary >= 0 &&
+        data.targetMinutes is number && data.targetMinutes >= 0 &&
+        data.completedMinutes is number && data.completedMinutes >= 0 &&
+        data.netPayableSalary is number;
+    }
+
+    // Strict allowlist prevents any salary fields from being stored in /monthlyLeaves
+    function isValidMonthlyLeave(data) {
+      return data.keys().hasAll(['id', 'employeeId', 'month', 'leaveDays']) &&
+        data.keys().hasOnly(['id', 'employeeId', 'departmentId', 'month', 'leaveDays', 'leaveDates', 'notes', 'linkedUid', 'updatedAt', 'updatedBy']) &&
+        data.id is string && isValidId(data.id) &&
+        data.employeeId is string && isValidId(data.employeeId) &&
+        data.month is string && data.month.matches('^\\d{4}-\\d{2}$') &&
+        data.leaveDays is number && data.leaveDays >= 0 && data.leaveDays <= 31 &&
+        (!('departmentId' in data) || (data.departmentId is string && data.departmentId.size() <= 128)) &&
+        (!('leaveDates' in data) || (data.leaveDates is list && data.leaveDates.size() <= 31)) &&
+        (!('notes' in data) || (data.notes is string && data.notes.size() <= 500)) &&
+        (!('linkedUid' in data) || (data.linkedUid is string && data.linkedUid.size() <= 128)) &&
+        (!('updatedAt' in data) || (data.updatedAt is string && data.updatedAt.size() <= 64)) &&
+        (!('updatedBy' in data) || (data.updatedBy is string && data.updatedBy.size() <= 120));
+    }
+
+    // Strict allowlist prevents any salary fields from being stored in /monthlyMinutes
+    function isValidMonthlyMinutes(data) {
+      return data.keys().hasAll(['id', 'employeeId', 'month', 'completedMinutes']) &&
+        data.keys().hasOnly(['id', 'employeeId', 'departmentId', 'month', 'completedMinutes', 'notes', 'linkedUid', 'updatedAt', 'updatedBy']) &&
+        data.id is string && isValidId(data.id) &&
+        data.employeeId is string && isValidId(data.employeeId) &&
+        data.month is string && data.month.matches('^\\d{4}-\\d{2}$') &&
+        data.completedMinutes is number && data.completedMinutes >= 0 && data.completedMinutes <= 100000 &&
+        (!('departmentId' in data) || (data.departmentId is string && data.departmentId.size() <= 128)) &&
+        (!('notes' in data) || (data.notes is string && data.notes.size() <= 500)) &&
+        (!('linkedUid' in data) || (data.linkedUid is string && data.linkedUid.size() <= 128)) &&
+        (!('updatedAt' in data) || (data.updatedAt is string && data.updatedAt.size() <= 64)) &&
+        (!('updatedBy' in data) || (data.updatedBy is string && data.updatedBy.size() <= 120));
+    }
+
+    // Default deny catch-all
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // System Owner Configuration
+    match /system/owner_config {
+      allow read: if true;
+      allow create: if isSignedIn() &&
+        !exists(/databases/$(database)/documents/system/owner_config) &&
+        incoming().ownerUid == request.auth.uid;
+      allow update, delete: if isOwner();
+    }
+
+    // System Connection Test
+    match /system/connection_test {
+      allow read: if true;
+    }
+
+    // User Accounts & RBAC Permissions
+    // - Owner: full access (can grant/revoke canAddStaff, assign departments, change roles, manage accounts).
+    // - Self: read own doc & update non-security metadata only (cannot self-escalate role, salary flags, dept scope, or canAddStaff).
+    // - Admin or authorized Mini Admin (canAddStaff == true): can create employee login docs ONLY inside assigned department(s).
+    match /users/{userId} {
+      allow read: if isOwner() || (isSignedIn() && request.auth.uid == userId);
+      allow create: if isOwner() ||
+        (isSignedIn() &&
+          request.auth.uid == userId &&
+          incoming().role == 'owner' &&
+          !exists(/databases/$(database)/documents/system/owner_config)) ||
+        ((isAdmin() || miniAdminCanAddStaff()) &&
+          isValidId(userId) &&
+          incoming().role == 'employee' &&
+          incoming().get('assignedDepartmentId', '') == '' &&
+          incoming().get('assignedDepartmentIds', []) == [] &&
+          incoming().get('canAddStaff', false) == false &&
+          incoming().get('linkedEmployeeId', '') != '' &&
+          exists(/databases/$(database)/documents/employeeProfiles/$(incoming().linkedEmployeeId)) &&
+          deptMatchesAssigned(get(/databases/$(database)/documents/employeeProfiles/$(incoming().linkedEmployeeId)).data.get('departmentId', '')));
+      allow update: if isOwner() || (
+        isSignedIn() &&
+        request.auth.uid == userId &&
+        incoming().role == existing().role &&
+        incoming().get('canViewSalary', true) == existing().get('canViewSalary', true) &&
+        incoming().get('canViewPersonalSalary', true) == existing().get('canViewPersonalSalary', true) &&
+        incoming().get('canAddStaff', false) == existing().get('canAddStaff', false) &&
+        incoming().get('canDeactivateStaff', false) == existing().get('canDeactivateStaff', false) &&
+        incoming().get('assignedDepartmentId', '') == existing().get('assignedDepartmentId', '') &&
+        incoming().get('assignedDepartmentIds', []) == existing().get('assignedDepartmentIds', []) &&
+        incoming().get('linkedEmployeeId', '') == existing().get('linkedEmployeeId', '') &&
+        incoming().get('isActive', true) == existing().get('isActive', true)
+      );
+      allow delete: if isOwner();
+    }
+
+    // Employees Collection (Sensitive salary & banking contracts):
+    // - Owner: full read/create/update/delete.
+    // - Admin: read-only ONLY for assigned departments; can create new employees in assigned departments;
+    //          update allowed ONLY for profile photo (`photoUrl`, `updatedAt`) — NEVER basic salary or contracts!
+    // - Employee: read-only ONLY for their own linked record when permitted by Owner.
+    // - Mini Admin / legacy Dept Admin: STRICTLY DENIED ALL READS!
+    //   Create-only allowed ONLY when Owner sets canAddStaff == true, in assigned dept, with monthlySalary == 0.
+    match /employees/{employeeId} {
+      allow read: if isOwner() ||
+        adminDeptMatches(resource.data.get('departmentId', '')) ||
+        (isEmployeeOnly() &&
+          staffUserCanViewOwnSalary() &&
+          resource.data.get('canViewSalary', true) == true &&
+          (resource.data.get('linkedUid', '') == request.auth.uid ||
+           (hasUserDoc() && userDoc().get('linkedEmployeeId', '') == employeeId)));
+      allow create: if isOwner() || (
+        isValidId(employeeId) &&
+        isAdmin() &&
+        !exists(/databases/$(database)/documents/employees/$(employeeId)) &&
+        adminDeptMatches(incoming().get('departmentId', '')) &&
+        incoming().get('staffType', 'worker') == 'worker' &&
+        incoming().monthlySalary is number &&
+        incoming().monthlySalary >= 0
+      ) || (
+        isValidId(employeeId) &&
+        miniAdminCanAddStaff() &&
+        !exists(/databases/$(database)/documents/employees/$(employeeId)) &&
+        miniAdminDeptMatches(incoming().get('departmentId', '')) &&
+        incoming().get('staffType', 'worker') == 'worker' &&
+        incoming().monthlySalary == 0
+      );
+      allow update: if isOwner() || (
+        adminDeptMatches(existing().get('departmentId', '')) &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['photoUrl', 'updatedAt'])
+      ) || (
+        adminCanDeactivateStaff() &&
+        adminDeptMatches(existing().get('departmentId', '')) &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['status', 'deactivatedAt', 'deactivatedBy', 'deactivatedByUid', 'deactivatedByRole', 'updatedAt']) &&
+        incoming().status == 'inactive' &&
+        incoming().get('deactivatedByUid', '') == request.auth.uid &&
+        incoming().get('deactivatedByRole', '') == 'admin'
+      );
+      allow delete: if isOwner();
+    }
+
+    // Non-Salary Staff Profile Projection (names, photos, department, status — zero salary fields):
+    match /employeeProfiles/{employeeId} {
+      allow read: if isOwner() ||
+        adminDeptMatches(resource.data.get('departmentId', '')) ||
+        miniAdminDeptMatches(resource.data.get('departmentId', '')) ||
+        (isEmployeeOnly() && (
+          resource.data.get('linkedUid', '') == request.auth.uid ||
+          (hasUserDoc() && userDoc().get('linkedEmployeeId', '') == employeeId)
+        ));
+      allow create: if isOwner() || (
+        isValidId(employeeId) &&
+        (adminDeptMatches(incoming().get('departmentId', '')) ||
+          (miniAdminCanAddStaff() && miniAdminDeptMatches(incoming().get('departmentId', '')))) &&
+        !exists(/databases/$(database)/documents/employeeProfiles/$(employeeId)) &&
+        incoming().get('staffType', 'worker') == 'worker'
+      );
+      allow update: if isOwner() || (
+        adminDeptMatches(existing().get('departmentId', '')) &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['photoUrl', 'updatedAt'])
+      ) || (
+        adminCanDeactivateStaff() &&
+        adminDeptMatches(existing().get('departmentId', '')) &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['status', 'deactivatedAt', 'deactivatedBy', 'deactivatedByUid', 'deactivatedByRole', 'updatedAt']) &&
+        incoming().status == 'inactive' &&
+        incoming().get('deactivatedByUid', '') == request.auth.uid &&
+        incoming().get('deactivatedByRole', '') == 'admin'
+      );
+      allow delete: if isOwner();
+    }
+
+    // Legacy Attendance records (retired from active UI; Mini Admin denied to prevent historical leak)
+    match /attendance/{recordId} {
+      allow read: if isOwner() ||
+        adminDeptMatches(resource.data.get('departmentId', '')) ||
+        (isEmployeeOnly() && isQuerySelf());
+      allow write: if isOwner();
+    }
+
+    // Salary Adjustments (Bonuses, Performance Bonuses, Deductions, Advances, Overtime):
+    // Mini Admin STRICTLY DENIED. Admin read-only for assigned departments.
+    match /adjustments/{adjustmentId} {
+      allow read: if isOwner() ||
+        adminDeptMatches(resource.data.get('departmentId', '')) ||
+        (isEmployeeOnly() && staffUserCanViewOwnSalary() && isQuerySelf());
+      allow write: if isOwner();
+    }
+
+    // Salary Payments (Disbursements & Paid/Unpaid Status):
+    // Mini Admin STRICTLY DENIED. Admin read-only for assigned departments.
+    match /salaryPayments/{paymentId} {
+      allow read: if isOwner() ||
+        adminDeptMatches(resource.data.get('departmentId', '')) ||
+        (isEmployeeOnly() && staffUserCanViewOwnSalary() && isQuerySelf());
+      allow write: if isOwner();
+    }
+
+    // Staff Monthly Target Minutes (non-salary operational metric):
+    // Owner can read/write all. Admin & Mini Admin can read targets in assigned departments only.
+    match /staffTargets/{employeeId} {
+      allow read: if isOwner() ||
+        adminDeptMatches(resource.data.get('departmentId', '')) ||
+        miniAdminDeptMatches(resource.data.get('departmentId', '')) ||
+        (isEmployeeOnly() && staffUserCanViewOwnSalary() && isStaffDocSelf(employeeId));
+      allow write: if isOwner();
+    }
+
+    // Monthly Completed Working Minutes (`${employeeId}_${month}`, non-salary operational input):
+    // Owner can read/write/delete all. Admin & Mini Admin can read & edit inside assigned departments only.
+    match /monthlyMinutes/{recordId} {
+      allow get: if isOwner() ||
+        ((isAdmin() || isMiniAdmin()) && (resource == null || deptMatchesAssigned(resource.data.get('departmentId', '')))) ||
+        (resource != null && isEmployeeOnly() && isQuerySelf());
+      allow list: if isOwner() ||
+        ((isAdmin() || isMiniAdmin()) && deptMatchesAssigned(resource.data.get('departmentId', ''))) ||
+        (isEmployeeOnly() && isQuerySelf());
+      allow create: if isValidId(recordId) &&
+        incoming().id == recordId &&
+        isValidMonthlyMinutes(incoming()) && (
+          isOwner() ||
+          ((isAdmin() || isMiniAdmin()) &&
+            deptMatchesAssigned(incoming().get('departmentId', '')) &&
+            workerBelongsToAssignedDept(incoming().employeeId))
+        );
+      allow update: if isValidId(recordId) &&
+        incoming().id == recordId &&
+        incoming().employeeId == existing().employeeId &&
+        incoming().month == existing().month &&
+        isValidMonthlyMinutes(incoming()) && (
+          isOwner() ||
+          ((isAdmin() || isMiniAdmin()) &&
+            deptMatchesAssigned(existing().get('departmentId', '')) &&
+            deptMatchesAssigned(incoming().get('departmentId', '')) &&
+            workerBelongsToAssignedDept(existing().employeeId))
+        );
+      allow delete: if isOwner();
+    }
+
+    // Monthly Extra Leave Days (`${employeeId}_${month}`, Saturday & Sunday excluded, non-salary operational input):
+    // Owner can read/write/delete all. Admin & Mini Admin can read & edit inside assigned departments only.
+    match /monthlyLeaves/{recordId} {
+      allow get: if isOwner() ||
+        ((isAdmin() || isMiniAdmin()) && (resource == null || deptMatchesAssigned(resource.data.get('departmentId', '')))) ||
+        (resource != null && isEmployeeOnly() && isQuerySelf());
+      allow list: if isOwner() ||
+        ((isAdmin() || isMiniAdmin()) && deptMatchesAssigned(resource.data.get('departmentId', ''))) ||
+        (isEmployeeOnly() && isQuerySelf());
+      allow create: if isValidId(recordId) &&
+        incoming().id == recordId &&
+        isValidMonthlyLeave(incoming()) && (
+          isOwner() ||
+          ((isAdmin() || isMiniAdmin()) &&
+            deptMatchesAssigned(incoming().get('departmentId', '')) &&
+            workerBelongsToAssignedDept(incoming().employeeId))
+        );
+      allow update: if isValidId(recordId) &&
+        incoming().id == recordId &&
+        incoming().employeeId == existing().employeeId &&
+        incoming().month == existing().month &&
+        isValidMonthlyLeave(incoming()) && (
+          isOwner() ||
+          ((isAdmin() || isMiniAdmin()) &&
+            deptMatchesAssigned(existing().get('departmentId', '')) &&
+            deptMatchesAssigned(incoming().get('departmentId', '')) &&
+            workerBelongsToAssignedDept(existing().employeeId))
+        );
+      allow delete: if isOwner();
+    }
+
+    // Owner Company-Wide Monthly Payroll Snapshot Headers:
+    // Admin read-only; Mini Admin & Employee STRICTLY DENIED.
+    match /payrollSnapshots/{month} {
+      allow read: if isOwner() || isAdmin();
+      allow write: if isOwner();
+    }
+
+    // Per-Staff Immutable Monthly Payroll Snapshots (`${month}_${employeeId}`):
+    // Admin read-only for assigned departments; Mini Admin STRICTLY DENIED.
+    match /employeePayrollSnapshots/{snapshotId} {
+      allow read: if isOwner() ||
+        adminDeptMatches(resource.data.get('departmentId', '')) ||
+        (isEmployeeOnly() && staffUserCanViewOwnSalary() && isQuerySelf());
+      allow write: if isOwner();
+    }
+
+    // Salary Change Requests (Legacy compatibility):
+    // Admin read-only for assigned departments; Mini Admin STRICTLY DENIED.
+    match /salaryChangeRequests/{requestId} {
+      allow read: if isOwner() || adminDeptMatches(resource.data.get('departmentId', ''));
+      allow write: if isOwner();
+    }
+
+    // Owner-Only Private Notes on Salary Change Requests
+    match /salaryRequestNotes/{requestId} {
+      allow read, write: if isOwner();
+    }
+
+    // Immutable Salary Audit Logs (Owner ONLY)
+    match /salaryAuditLogs/{logId} {
+      allow read: if isOwner();
+      allow create: if isOwner() &&
+        incoming().userUid == request.auth.uid &&
+        incoming().action is string &&
+        incoming().oldValue is string &&
+        incoming().newValue is string &&
+        incoming().timestamp is string;
+      allow update, delete: if false;
+    }
+
+    // Departments: Readable by signed-in users, writable only by Owner
+    match /departments/{departmentId} {
+      allow read: if isSignedIn();
+      allow write: if isOwner();
+    }
+
+    // Settings:
+    // - salary_rules & special_working_dates: Owner & Admin read-only (Mini Admin & Employee STRICTLY DENIED!).
+    // - office_settings: readable by signed-in users (company name, timezone, display metadata only).
+    // - ALL writes: Owner ONLY.
+    match /settings/{docId} {
+      allow read: if isOwner() || isAdmin() || (docId == 'office_settings' && isSignedIn());
+      allow write: if isOwner();
+    }
+
+    // General Audit logs: Owner ONLY (prevents salary/reset metadata leaks to Mini Admin)
+    match /auditLogs/{logId} {
+      allow read, write: if isOwner();
+    }
+
+    // Payroll locks:
+    // Mini Admin STRICTLY DENIED (exposes payroll approval/finalization status).
+    match /payrollLocks/{month} {
+      allow read: if isOwner() || isAdmin() || isEmployeeOnly();
+      allow write: if isOwner();
+    }
+
+    // Legacy YouTube Automation Production Entries (Mini Admin STRICTLY DENIED)
+    match /youtubeProduction/{entryId} {
+      allow read: if isOwner() || isAdmin() || (isEmployeeOnly() && isQuerySelf());
+      allow write: if isOwner();
+    }
+
+    // Legacy YouTube Automation Configurations (Mini Admin STRICTLY DENIED)
+    match /youtubeConfigs/{employeeId} {
+      allow read: if isOwner() || isAdmin() || (isEmployeeOnly() && isStaffDocSelf(employeeId));
+      allow write: if isOwner();
+    }
+
+    // Owner-Only Immutable Monthly Attendance Archives
+    match /attendanceArchives/{archiveId} {
+      allow get: if isOwner() && isValidId(archiveId);
+      allow list: if isOwner();
+      allow create: if isOwner() &&
+        isValidId(archiveId) &&
+        incoming().id == archiveId &&
+        isValidAttendanceArchive(incoming());
+      allow update, delete: if false;
+    }
+
+    // Owner-Only Immutable Previous Testing Period Payroll Archives
+    match /payrollArchives/{archiveId} {
+      allow get: if isOwner() && isValidId(archiveId);
+      allow list: if isOwner();
+      allow create: if isOwner() &&
+        isValidId(archiveId) &&
+        incoming().id == archiveId &&
+        isValidPayrollArchive(incoming());
+      allow update, delete: if false;
+    }
+
+    // Centralized Calculated Payrolls (`${month}_${employeeId}`):
+    // Admin read-only for assigned departments; Mini Admin STRICTLY DENIED.
+    match /calculatedPayrolls/{recordId} {
+      allow read: if isOwner() ||
+        adminDeptMatches(resource.data.get('departmentId', '')) ||
+        (isEmployeeOnly() && staffUserCanViewOwnSalary() && isQuerySelf());
+      allow create, update: if isOwner() &&
+        isValidId(recordId) &&
+        incoming().id == recordId &&
+        isValidCalculatedPayroll(incoming());
+      allow delete: if isOwner();
+    }
+  }
+}

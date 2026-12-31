@@ -1,0 +1,12 @@
+[
+  {
+    "relation": ["delegate_permission/common.handle_all_urls"],
+    "target": {
+      "namespace": "android_app",
+      "package_name": "studio.ai.digital_emerge_salary.twa",
+      "sha256_cert_fingerprints": [
+        "5F:F9:7D:FC:22:C4:90:E2:18:EB:A2:76:DE:AD:0B:A9:77:0D:80:A2:B7:94:A6:49:49:BD:8B:D4:83:FF:29:0C"
+      ]
+    }
+  }
+]
